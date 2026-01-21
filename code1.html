@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KOBIETTDATTEN</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; font-family: 'Segoe UI', sans-serif; }
+        canvas { display: block; }
+        
+        /* UI Styles */
+        #ui-container {
+            position: absolute; top: 20px; left: 20px;
+            background: rgba(15, 15, 30, 0.6);
+            backdrop-filter: blur(12px);
+            padding: 20px; border-radius: 15px;
+            color: #fff; border: 1px solid rgba(255, 255, 255, 0.1);
+            z-index: 100; width: 240px;
+        }
+        .control-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 8px; font-size: 11px; text-transform: uppercase; opacity: 0.7; }
+        select, input {
+            background: rgba(0,0,0,0.5); border: 1px solid #444;
+            color: #fff; padding: 8px; width: 100%; border-radius: 6px; outline: none;
+        }
+        button {
+            background: linear-gradient(135deg, #6e8efb, #a777e3);
+            color: white; border: none; padding: 12px;
+            border-radius: 6px; cursor: pointer; transition: 0.3s; width: 100%;
+            font-weight: bold;
+        }
+
+        /* Proposal UI */
+        #proposal-ui {
+            position: absolute; top: 75%; left: 50%;
+            transform: translate(-50%, -50%); display: none; text-align: center; z-index: 101;
+        }
+        .btn-love {
+            padding: 8px 25px; margin: 5px; font-size: 14px; cursor: pointer;
+            border-radius: 50px; border: none; transition: 0.3s; font-weight: bold;
+        }
+        #yes-btn { background: #ff2d55; color: white; box-shadow: 0 0 10px rgba(255, 45, 85, 0.5); }
+        #no-btn { background: #444; color: white; }
+
+        #video-container { position: absolute; bottom: 0; right: 0; width: 1px; height: 1px; opacity: 0; }
+        
+        #gesture-hint {
+            position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+            color: #ccc; font-size: 13px; pointer-events: none; text-align: center;
+            background: rgba(0,0,0,0.4); padding: 8px 15px; border-radius: 20px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-container">
+        <div class="control-group">
+            <label>Màu Neon</label>
+            <input type="color" id="color-picker" value="#00ffff">
+        </div>
+        <button id="fullscreen-btn">Toàn màn hình</button>
+        <div style="font-size: 11px; color: #aaa; margin-top: 15px; line-height: 1.6;">
+            ↔️ <b>Di chuyển tay ngang:</b> Xoay hình<br>
+            💨 <b>Vẫy nhanh sang phải:</b> Đổi hình<br>
+            👉 <b>NHỚ GIỮ ÁNH SÁNG ĐỦ ĐỂ CAM NHẬN DIỆN:</b>Lưu ý<br>
+            😱 <b>Xem tới cuối có bất ngờ!!!</b>cũng không bất ngờ lắm
+        </div>
+    </div>
+
+    <div id="proposal-ui">
+        <button id="yes-btn" class="btn-love">Đồng ý ❤️</button>
+        <button id="no-btn" class="btn-love">Từ chối 💔</button>
+    </div>
+
+    <div id="gesture-hint">Di chuyển tay để xoay. Vẫy nhanh sang phải để đổi 👉</div>
+    <div id="video-container"><video id="input-video" autoplay muted playsinline></video></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/three@0.150.1/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <script>
+        let scene, camera, renderer, particles, geometry;
+        const PARTICLE_COUNT = 15000;
+        let positions = new Float32Array(PARTICLE_COUNT * 3);
+        let targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+        
+        let isProposalMode = false;
+        let lastHandX = 0.5; 
+        let swipeThreshold = 0.07; 
+        let lastSwipeTime = 0;
+        
+        // --- CẬP NHẬT: Thêm 'infinite' vào danh sách ---
+        const shapes = ['sphere', 'saturn', 'infinite', 'heart', 'text'];
+        let currentShapeIndex = 0;
+
+        initThree();
+        animate();
+
+        function createCircleTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 64; canvas.height = 64;
+            const ctx = canvas.getContext('2d');
+            const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+            gradient.addColorStop(0, 'rgba(255,255,255,1)');
+            gradient.addColorStop(0.5, 'rgba(255,255,255,0.3)');
+            gradient.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0,0,64,64);
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        function initThree() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 6;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            geometry = new THREE.BufferGeometry();
+            for(let i=0; i < PARTICLE_COUNT * 3; i++) {
+                positions[i] = (Math.random() - 0.5) * 20;
+                targetPositions[i] = positions[i];
+            }
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            
+            const material = new THREE.PointsMaterial({
+                size: 0.045, color: 0x00ffff, map: createCircleTexture(),
+                transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+            updateShape('sphere');
+        }
+
+        function updateShape(shape) {
+            if (isProposalMode && shape !== 'heart' && shape !== 'disperse') return;
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                let x, y, z;
+                const i3 = i * 3;
+                if (shape === 'sphere') {
+                    const r = 2.5; const t = Math.random()*Math.PI*2; const p = Math.acos(2*Math.random()-1);
+                    x=r*Math.sin(p)*Math.cos(t); y=r*Math.sin(p)*Math.sin(t); z=r*Math.cos(p);
+                } else if (shape === 'saturn') {
+                    if(i<PARTICLE_COUNT*0.6){
+                        const r=1.6;const t=Math.random()*Math.PI*2;const p=Math.acos(2*Math.random()-1);
+                        x=r*Math.sin(p)*Math.cos(t);y=r*Math.sin(p)*Math.sin(t);z=r*Math.cos(p);
+                    } else {
+                        const r=2.8+Math.random()*1.2;const t=Math.random()*Math.PI*2;
+                        x=Math.cos(t)*r;y=Math.sin(t)*r*0.1;z=Math.sin(t)*r;
+                    }
+                } else if (shape === 'infinite') {
+                    // --- HÌNH VÔ CỰC (INFINITY) ---
+                    const t = Math.random() * Math.PI * 2;
+                    const scale = 3.5;
+                    
+                    // Công thức Lissajous figure-8: x = sin(t), y = sin(2t)
+                    // Thêm scale để phóng to
+                    const baseX = scale * Math.sin(t);
+                    const baseY = scale * 0.5 * Math.sin(2 * t);
+                    
+                    // Thêm độ dày (volume) ngẫu nhiên quanh đường cong
+                    const thickness = 0.5;
+                    x = baseX + (Math.random() - 0.5) * thickness;
+                    y = baseY + (Math.random() - 0.5) * thickness;
+                    
+                    // Thêm chiều sâu Z để nó trông như đám mây 3D
+                    z = (Math.random() - 0.5) * 1.5;
+                } else if (shape === 'heart') {
+                    const t=Math.random()*Math.PI*2; 
+                    const phi = Math.acos(2 * Math.random() - 1);
+                    const rad = Math.random(); // Độ đặc ruột
+                    const sint = Math.sin(t); const cost = Math.cos(t);
+                    const sinp = Math.sin(phi); const cosp = Math.cos(phi);
+                    const s = 0.25;
+                    x = s * rad * 16 * Math.pow(sint, 3) * sinp;
+                    y = s * rad * (13 * cost - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t)) * sinp;
+                    z = s * rad * 5.0 * cosp; 
+                    y += 0.4;
+                } else if (shape === 'disperse') {
+                    x=(Math.random()-0.5)*50; y=(Math.random()-0.5)*50; z=(Math.random()-0.5)*50;
+                }
+                
+                targetPositions[i3] = x; targetPositions[i3+1] = y; targetPositions[i3+2] = z;
+            }
+        }
+
+        function createTextShape() {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            canvas.width = 1200; canvas.height = 400;
+            ctx.fillStyle = 'white';
+            ctx.font = 'Bold 60px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText("I've liked you for a while.", 600, 120);
+            ctx.fillText("Do you love Me?", 600, 220);
+            const imageData = ctx.getImageData(0, 0, 1200, 400).data;
+            const points = [];
+            for (let y = 0; y < 400; y += 4) {
+                for (let x = 0; x < 1200; x += 4) {
+                    if (imageData[(y * 1200 + x) * 4] > 128) { points.push({x:(x-600)/60, y:-(y-150)/60}); }
+                }
+            }
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const pt = points[i % points.length];
+                targetPositions[i*3] = pt.x + (Math.random()-0.5)*0.02; 
+                targetPositions[i*3+1] = pt.y + (Math.random()-0.5)*0.02; 
+                targetPositions[i*3+2] = (Math.random()-0.5)*0.05;
+            }
+        }
+
+        const hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+        
+        hands.onResults(results => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const lm = results.multiHandLandmarks[0];
+                const currentX = lm[9].x; 
+
+                if (!isProposalMode) {
+                    const targetRotationY = (0.5 - currentX) * Math.PI * 1.5; 
+                    particles.rotation.y = THREE.MathUtils.lerp(particles.rotation.y, targetRotationY, 0.1);
+                }
+                
+                let deltaX = lastHandX - currentX;
+                let now = Date.now();
+
+                if (deltaX > swipeThreshold && now - lastSwipeTime > 1000) {
+                    currentShapeIndex = (currentShapeIndex + 1) % shapes.length;
+                    const nextShape = shapes[currentShapeIndex];
+
+                    if (nextShape === 'text') {
+                        if (!isProposalMode) {
+                            isProposalMode = true;
+                            createTextShape();
+                            particles.rotation.y = 0; 
+                            particles.scale.set(1, 1, 1);
+                            document.getElementById('proposal-ui').style.display = 'block';
+                            document.getElementById('gesture-hint').textContent = "Chế độ câu hỏi ❤️";
+                        }
+                    } else {
+                        if (isProposalMode) {
+                            isProposalMode = false;
+                            document.getElementById('proposal-ui').style.display = 'none';
+                            document.getElementById('gesture-hint').textContent = "Di chuyển tay để xoay. Vẫy nhanh sang phải để đổi 👉";
+                        }
+                        updateShape(nextShape);
+                    }
+                    lastSwipeTime = now;
+                }
+                lastHandX = currentX;
+
+                if (!isProposalMode) {
+                    const distance = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y);
+                    const s = THREE.MathUtils.mapLinear(distance, 0.05, 0.4, 0.5, 3.5);
+                    particles.scale.lerp(new THREE.Vector3(s, s, s), 0.1);
+                }
+            }
+        });
+
+        const videoElement = document.getElementById('input-video');
+        const cameraFeed = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({ image: videoElement }); }, width: 640, height: 480
+        });
+        cameraFeed.start();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const posAttr = geometry.attributes.position;
+            for (let i = 0; i < PARTICLE_COUNT * 3; i++) {
+                posAttr.array[i] = THREE.MathUtils.lerp(posAttr.array[i], targetPositions[i], 0.05);
+            }
+            posAttr.needsUpdate = true;
+            renderer.render(scene, camera);
+        }
+
+        document.getElementById('color-picker').addEventListener('input', (e) => { 
+            particles.material.color.set(e.target.value); 
+        });
+        document.getElementById('fullscreen-btn').addEventListener('click', () => { 
+            if (!document.fullscreenElement) document.documentElement.requestFullscreen(); 
+            else document.exitFullscreen(); 
+        });
+        document.getElementById('yes-btn').addEventListener('click', () => {
+            updateShape('heart');
+            particles.material.color.set('#ff2d55');
+            document.getElementById('proposal-ui').innerHTML = "<h2 style='color:#ff2d55; text-shadow: 0 0 10px #ff2d55;'>I love you so much! ❤️</h2>";
+            document.getElementById('gesture-hint').style.display = 'none';
+            setTimeout(() => { isProposalMode = false; }, 500);
+        });
+        document.getElementById('no-btn').addEventListener('click', () => {
+            updateShape('disperse');
+            document.getElementById('proposal-ui').style.display = 'none';
+            document.getElementById('gesture-hint').textContent = "Đang tan biến...";
+            setTimeout(() => { location.reload(); }, 2000);
+        });
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
